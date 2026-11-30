@@ -183,6 +183,18 @@ const fn ikev2_sa_init(initiator_spi: [u8; 8]) -> [u8; IKEV2_SA_INIT_LEN] {
 // 1.3.3); libupnp ignored an M-SEARCH without MX in the lab, so MX is 1.
 static SSDP_ROOTDEVICE: &[u8] = b"M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n";
 
+// ZMap's WSD probe asks for wsdp:Device, which ONVIF cameras that match Types
+// do not advertise; a Probe without Types matches every target service. The
+// scanner gives each run its own MessageID (see `scanner::udp_payloads`).
+static WS_DISCOVERY_PROBE: &[u8] = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<soap:Envelope xmlns:soap=\"http://www.w3.org/2003/05/soap-envelope\" \
+xmlns:wsa=\"http://schemas.xmlsoap.org/ws/2004/08/addressing\" \
+xmlns:wsd=\"http://schemas.xmlsoap.org/ws/2005/04/discovery\">\n\
+<soap:Header><wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>\
+<wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>\
+<wsa:MessageID>urn:uuid:00000000-0000-4000-8000-000000000000</wsa:MessageID></soap:Header>\
+<soap:Body><wsd:Probe></wsd:Probe></soap:Body></soap:Envelope>\n";
+
 // RFC 3948 section 2.2: IKE on UDP/4500 follows a four-byte Non-ESP Marker.
 const fn with_non_esp_marker(message: [u8; IKEV2_SA_INIT_LEN]) -> [u8; IKEV2_SA_INIT_LEN + 4] {
     let mut packet = [0; IKEV2_SA_INIT_LEN + 4];
@@ -200,7 +212,7 @@ static IKEV2_SA_INIT: [u8; IKEV2_SA_INIT_LEN] = ikev2_sa_init(*b"rustscan");
 static IKEV2_SA_INIT_NAT_T: [u8; IKEV2_SA_INIT_LEN + 4] =
     with_non_esp_marker(ikev2_sa_init(*b"rustscnT"));
 
-// The six ZMap files are unmodified. Provenance and hashes: probes/zmap/README.md.
+// The five ZMap files are unmodified. Provenance and hashes: probes/zmap/README.md.
 // Append after Nmap so existing variants retain their ordering. SQL Browser
 // remains excluded by Nmap's no-payload rule; RDP needs further validation.
 pub static PROBES: &[(u16, &[u8])] = &[
@@ -218,7 +230,7 @@ pub static PROBES: &[(u16, &[u8])] = &[
     (2945, MEGACO_SERVICE_CHANGE),
     (3386, GTP_PRIME_ECHO),
     (3671, KNXNET_IP_SEARCH),
-    (3702, include_bytes!("../probes/zmap/wsd_3702.pkt")),
+    (3702, WS_DISCOVERY_PROBE),
     (4500, IKE_NAT_T),
     (4500, &IKEV2_SA_INIT_NAT_T),
     (4569, IAX2_POKE),

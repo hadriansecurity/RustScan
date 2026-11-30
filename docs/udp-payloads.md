@@ -40,11 +40,11 @@ provides a correctly framed replacement for this port. SQL Browser's
 ## Supplemental probes
 
 Eight additional variants cover QUIC/443, Chargen/19, three Digi ADDP/2362
-families, WS-Discovery/3702, IPsec NAT-T/4500, and Sentinel/5093. Six packets
+families, WS-Discovery/3702, IPsec NAT-T/4500, and Sentinel/5093. Five packets
 are pinned from ZMap; the QUIC packet uses a reserved version and 1200-byte padding to elicit
 Version Negotiation. It does not complete TLS or identify HTTP/3. The WSD
-packet requests DPWS devices, not every WS-Discovery service type. See
-[provenance and validation limits](../probes/zmap/README.md).
+Probe has no Types element, so it matches every WS-Discovery service type (see
+below). See [provenance and validation limits](../probes/zmap/README.md).
 
 UDP/4500 uses the pinned Nmap `IKE_MAIN_MODE` request prefixed with four zero
 bytes, the Non-ESP Marker required by [RFC 3948 section 2.2](https://www.rfc-editor.org/rfc/rfc3948.html#section-2.2).
@@ -126,6 +126,16 @@ by a random part of MX, up to about 3 s with Nmap's request, so it often misses
 a 500 ms timeout; with `MX: 1` gerbera 2.5.0 (libupnp 1.14.20) answered at once.
 miniupnpd answers `ssdp:all` with one datagram per device and service (13 in the
 lab) and `upnp:rootdevice` with one. libupnp ignored an M-SEARCH without MX.
+
+UDP/3702 gets a WS-Discovery Probe without a Types element, which matches every
+target service. ZMap's packet asked for `wsdp:Device`; ONVIF stacks that check
+Types (onvif-server, python WSDiscovery publishing `dn:NetworkVideoTransmitter`)
+ignored it, and every lab stack answered the Probe without Types. It is a single
+variant: gSOAP's wsdd delays each ProbeMatches by up to 500 ms, so a second
+Probe cost it replies within the timeout. Spec-following targets drop a
+MessageID they have already seen until they reboot, so the scanner puts a new
+random UUID in `wsa:MessageID` on every run; retries within a run reuse it.
+`payloads_for(3702)` returns the template with a fixed UUID.
 
 Two fingerprintx UDP plugins have no probe here. WireGuard silently drops any
 handshake whose MAC1 is not keyed to the server's public key, so no request can
@@ -235,7 +245,8 @@ is still needed to establish detection gains.
 An independent aioquic 1.3.0 server is found over IPv4 and IPv6 by this build
 and missed by the Nmap-only prerequisite binary. This validates a QUIC detection
 gain for that implementation, not a customer detection rate. Digi, Sentinel,
-WSD and Chargen still need representative service/device validation.
+Chargen still needs representative service/device validation. WSD was tested
+against emulators only (see the 3702 paragraph above), not camera firmware.
 
 ```sh
 sudo unshare --net python3 tests/udp_supplemental_probes.py target/debug/rustscan
