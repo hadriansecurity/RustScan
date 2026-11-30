@@ -6,6 +6,7 @@ Run in an isolated Linux network namespace, as root:
 import collections
 import hashlib
 import pathlib
+import re
 import socket
 import struct
 import subprocess
@@ -17,6 +18,22 @@ import xml.etree.ElementTree as ET
 BINARY = str(pathlib.Path(sys.argv.pop(1)).resolve())
 VENDOR = pathlib.Path(__file__).resolve().parents[1] / "probes/zmap"
 QUIC = b"\xc0\x0a\x0a\x0a\x0a\x08rustscan\x08udp-prob" + bytes(1177)
+# A Probe without Types. RustScan replaces the MessageID UUID on every run.
+WSD = (b'<?xml version="1.0" encoding="utf-8"?>\n<soap:Envelope'
+       b' xmlns:soap="http://www.w3.org/2003/05/soap-envelope"'
+       b' xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing"'
+       b' xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery">\n'
+       b"<soap:Header><wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>"
+       b"<wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>"
+       b"<wsa:MessageID>urn:uuid:00000000-0000-4000-8000-000000000000</wsa:MessageID>"
+       b"</soap:Header><soap:Body><wsd:Probe></wsd:Probe></soap:Body></soap:Envelope>\n")
+WSD_MESSAGE_ID = re.compile(rb"<wsa:MessageID>urn:uuid:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}"
+                            rb"-[89ab][0-9a-f]{3}-[0-9a-f]{12})</wsa:MessageID>")
+
+
+def without_message_id(payload):
+    return WSD_MESSAGE_ID.sub(rb"<wsa:MessageID>urn:uuid:00000000-0000-4000-8000-000000000000"
+                              rb"</wsa:MessageID>", payload, count=1)
 
 
 # Independently encode the IKEv1 SA proposal (RFC 2408/2409), then add
@@ -82,7 +99,7 @@ PROBES = {
     443: [QUIC],
     2362: [magic + bytes.fromhex("00010006ffffffffffff")
            for magic in [b"DIGI", b"DVKT", b"DGDP"]],
-    3702: [(VENDOR / "wsd_3702.pkt").read_bytes()],
+    3702: [WSD],
     500: [IKEV2],
     4500: [IKE_NAT_T, bytes(4) + ikev2_sa_init(b"rustscnT")],
     5093: [b"\x7a" + bytes(5)],
@@ -109,8 +126,8 @@ PROBES = {
     20000: [dnp3_request_link_status()],
     44818: [bytes.fromhex("6300 0000 00000000 00000000 c1debed1 00000000 00000000")],
 }
-# libupnp answers 1900 and HART-IP devices answer 5094 from another port.
-REPLY_FROM_ANY_PORT = {1900, 5094}
+# libupnp answers 1900, WS-Discovery stacks 3702 and HART-IP devices 5094 from another port.
+REPLY_FROM_ANY_PORT = {1900, 3702, 5094}
 # Includes the retained Nmap variants on 443, 500, 1900, 2427, 3386, 34980, 47808 and 44818.
 VARIANTS = {19: 1, 443: 4, 500: 5, 2362: 3, 3386: 2, 3702: 1, 4500: 2, 5093: 1,
             2427: 2, 2727: 1, 2944: 1, 2945: 1, 3671: 1, 4569: 1, 5783: 1,
@@ -139,7 +156,9 @@ class SupplementalProbes(unittest.TestCase):
         root = ET.fromstring(PROBES[3702][0])
         self.assertEqual(root.find("s:Header/a:Action", namespaces).text,
                          namespaces["d"] + "/Probe")
-        self.assertIsNotNone(root.find("s:Body/d:Probe", namespaces))
+        probe = root.find("s:Body/d:Probe", namespaces)
+        self.assertIsNotNone(probe)
+        self.assertEqual(list(probe), [])
 
     def fixture(self, family, host, port, accepted, response):
         with socket.socket(family, socket.SOCK_DGRAM) as server, \
@@ -149,6 +168,7 @@ class SupplementalProbes(unittest.TestCase):
             server.settimeout(0.05)
             stopped = threading.Event()
             received = []
+            raw = []
 
             def serve():
                 while not stopped.is_set():
@@ -156,8 +176,9 @@ class SupplementalProbes(unittest.TestCase):
                         payload, peer = server.recvfrom(4096)
                     except socket.timeout:
                         continue
-                    received.append(payload)
-                    if payload == accepted:
+                    raw.append(payload)
+                    received.append(without_message_id(payload))
+                    if received[-1] == accepted:
                         if response == "same-peer":
                             server.sendto(b"reply", peer)
                         elif response == "other-peer":
@@ -182,6 +203,17 @@ class SupplementalProbes(unittest.TestCase):
                 self.assertEqual(set(collections.Counter(received).values()), {2})
                 for probe in PROBES[port]:
                     self.assertIn(probe, received)
+        return raw
+
+    def test_wsd_message_id_is_new_each_run_and_kept_across_tries(self):
+        runs = [[WSD_MESSAGE_ID.search(payload).group(1)
+                 for payload in self.fixture(socket.AF_INET, "127.0.0.1", 3702, WSD, "silent")]
+                for _ in range(2)]
+        for ids in runs:
+            self.assertEqual(len(ids), 2)
+            self.assertEqual(ids[0], ids[1])
+            self.assertNotEqual(ids[0], b"00000000-0000-4000-8000-000000000000")
+        self.assertNotEqual(runs[0][0], runs[1][0])
 
     def test_each_variant_and_negative_controls(self):
         for family, host in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]:

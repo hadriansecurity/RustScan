@@ -12,7 +12,9 @@ use errors::{diagnostic_error, is_descriptor_exhaustion, ScanErrors};
 
 use colored::Colorize;
 use futures::stream::{FuturesUnordered, StreamExt};
+use rand::RngExt;
 use std::future::poll_fn;
+use std::sync::LazyLock;
 use std::task::Poll;
 use std::{
     io,
@@ -313,7 +315,7 @@ impl Scanner {
     async fn scan_socket(&self, socket: SocketAddr) -> io::Result<PortStatus> {
         if self.udp {
             return self
-                .scan_udp_socket(socket, payloads_for(socket.port()))
+                .scan_udp_socket(socket, udp_payloads(socket.port()))
                 .await;
         }
 
@@ -613,6 +615,41 @@ fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "future timed out")
 }
 
+const WS_DISCOVERY_PORT: u16 = 3702;
+
+/// Spec-following WS-Discovery targets drop a Probe whose MessageID they have
+/// already seen, until they reboot, so every run sends its own.
+static WS_DISCOVERY_PROBE: LazyLock<Vec<u8>> =
+    LazyLock::new(|| with_message_id(payloads_for(WS_DISCOVERY_PORT)[0], rand::rng().random()));
+static WS_DISCOVERY_PAYLOADS: LazyLock<[&[u8]; 1]> =
+    LazyLock::new(|| [WS_DISCOVERY_PROBE.as_slice()]);
+
+fn udp_payloads(port: u16) -> &'static [&'static [u8]] {
+    if port == WS_DISCOVERY_PORT {
+        return WS_DISCOVERY_PAYLOADS.as_slice();
+    }
+    payloads_for(port)
+}
+
+/// Replaces the UUID of the probe's `wsa:MessageID` with a version 4 UUID.
+fn with_message_id(template: &[u8], mut uuid: [u8; 16]) -> Vec<u8> {
+    const PREFIX: &[u8] = b"<wsa:MessageID>urn:uuid:";
+    let start = template
+        .windows(PREFIX.len())
+        .position(|window| window == PREFIX)
+        .expect("the WS-Discovery probe has no MessageID")
+        + PREFIX.len();
+    uuid[6] = uuid[6] & 0x0f | 0x40;
+    uuid[8] = uuid[8] & 0x3f | 0x80;
+    let hex: Vec<String> = uuid.iter().map(|byte| format!("{byte:02x}")).collect();
+    let id = [&hex[..4], &hex[4..6], &hex[6..8], &hex[8..10], &hex[10..]]
+        .map(|group| group.concat())
+        .join("-");
+    let mut probe = template.to_vec();
+    probe[start..start + id.len()].copy_from_slice(id.as_bytes());
+    probe
+}
+
 #[cfg(test)]
 mod udp_socket_tests;
 
@@ -813,5 +850,50 @@ mod tests {
             b"M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n";
         assert_eq!(payloads_for(1900).len(), 2);
         assert_eq!(payloads_for(1900).last(), Some(&expected));
+    }
+
+    #[test]
+    fn ws_discovery_probe_matches_every_type() {
+        let template = payloads_for(WS_DISCOVERY_PORT);
+        assert_eq!(template.len(), 1);
+        assert!(contains(template[0], b"<wsd:Probe></wsd:Probe>"));
+        assert!(!contains(template[0], b"Types"));
+    }
+
+    #[test]
+    fn ws_discovery_message_id_is_a_random_uuid_per_run() {
+        let template = payloads_for(WS_DISCOVERY_PORT)[0];
+        let probe = udp_payloads(WS_DISCOVERY_PORT)[0];
+        assert_eq!(probe.len(), template.len());
+        assert_ne!(probe, template);
+        assert!(std::ptr::eq(probe, udp_payloads(WS_DISCOVERY_PORT)[0]));
+        let changed: Vec<usize> = (0..probe.len())
+            .filter(|&i| probe[i] != template[i])
+            .collect();
+        let id_start = template
+            .windows(9)
+            .position(|window| window == b"urn:uuid:")
+            .unwrap()
+            + 9;
+        assert!(changed
+            .iter()
+            .all(|&i| (id_start..id_start + 36).contains(&i)));
+
+        let ones = with_message_id(template, [0xff; 16]);
+        assert!(contains(
+            &ones,
+            b"urn:uuid:ffffffff-ffff-4fff-bfff-ffffffffffff</wsa:MessageID>"
+        ));
+        let zeros = with_message_id(template, [0; 16]);
+        assert!(contains(
+            &zeros,
+            b"urn:uuid:00000000-0000-4000-8000-000000000000</wsa:MessageID>"
+        ));
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
     }
 }
