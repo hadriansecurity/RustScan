@@ -26,10 +26,11 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 
 /// UDP ports whose reply may come from another port of the target. UPnP Device
 /// Architecture 2.0 (1.3.3) fixes only where an M-SEARCH response goes, not its
-/// source port, a TFTP server answers from a new port (RFC 1350, section 4), and
+/// source port, a TFTP server answers from a new port (RFC 1350, section 4),
 /// HART-IP devices may answer 5094 from a per-session port (5095 in
-/// automayt/ICS-pcap `hart_ip.pcap`).
-const REPLY_FROM_ANY_PORT: &[u16] = &[69, 1900, 5094];
+/// automayt/ICS-pcap `hart_ip.pcap`), and WS-Discovery stacks such as
+/// onvif-server and python WSDiscovery send ProbeMatches from an ephemeral port.
+const REPLY_FROM_ANY_PORT: &[u16] = &[69, 1900, 3702, 5094];
 
 /// How many sockets the scan starts or finishes (counted together) between
 /// two polls of the runtime's I/O driver; see `Scanner::scan_sockets`.

@@ -252,26 +252,37 @@ fn any_port_scan_ignores_a_reply_from_another_host() {
     });
 }
 
+async fn scan_answered_from_another_port(port: u16) -> (Vec<u8>, io::Result<PortStatus>) {
+    let server = UdpSocket::bind(("127.0.0.1", port)).await.unwrap();
+    let target = server.local_addr().unwrap();
+    let responder = spawn(async move {
+        let (payload, peer) = receive(&server).await;
+        let session = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        session.send_to(b"reply", peer).await.unwrap();
+        payload
+    });
+    let status = udp_scanner(Duration::from_millis(500), 1)
+        .scan_socket(target)
+        .await;
+    (responder.await.unwrap(), status)
+}
+
 #[test]
 #[ignore = "opens sockets; run by the UDP regression workflow"]
 fn ssdp_reply_from_another_port_marks_the_port_open() {
     block_on(async {
-        let server = UdpSocket::bind("127.0.0.1:1900").await.unwrap();
-        let target = server.local_addr().unwrap();
-        let responder = spawn(async move {
-            let (payload, peer) = receive(&server).await;
-            assert!(payload.starts_with(b"M-SEARCH"));
-            let session = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            session
-                .send_to(b"HTTP/1.1 200 OK\r\n\r\n", peer)
-                .await
-                .unwrap();
-        });
-        let status = udp_scanner(Duration::from_millis(500), 1)
-            .scan_socket(target)
-            .await;
+        let (payload, status) = scan_answered_from_another_port(1900).await;
+        assert!(payload.starts_with(b"M-SEARCH"));
         assert!(matches!(status, Ok(PortStatus::Open(_))), "{:?}", status);
-        responder.await.unwrap();
+    });
+}
+
+#[test]
+#[ignore = "opens sockets; run by the UDP regression workflow"]
+fn ws_discovery_reply_from_another_port_marks_the_port_open() {
+    block_on(async {
+        let (_, status) = scan_answered_from_another_port(3702).await;
+        assert!(matches!(status, Ok(PortStatus::Open(_))), "{:?}", status);
     });
 }
 
